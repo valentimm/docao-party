@@ -18,9 +18,9 @@ Jogo de tabuleiro estilo Mario Party do Docão: até **10 jogadores** por sala, 
 | 🥓 | Bacon Equilibrista | pronto |
 | 🌽 | Chuva de Comida | pronto |
 | 🟤 | Lama Escorregadia | próxima fase |
-| 🌀 | Corrida do Rabicho | próxima fase |
-| 😴 | Ronco da Porca Véia | próxima fase |
-| 💣 | Barro Batata Quente | próxima fase |
+| 🌀 | Corrida do Rabicho | pronto |
+| 😴 | Ronco da Porca Véia | pronto |
+| 💣 | Barro Batata Quente | pronto (servidor decide quem está com a bola e quando explode) |
 | 🎳 | Boliche (do docao-boliche) | próxima fase |
 | 🏎️ | Kart (do docao-kart, 1 volta) | próxima fase |
 
@@ -35,3 +35,4 @@ npx wrangler dev --port 8787                    # abre http://127.0.0.1:8787/?au
 node scripts/smoke.mjs                          # 3 jogadores, dado e 2 minigames (Playwright)
 ```
 O deploy roda o arquivo gerado no `execute` da API da Cloudflare (bindings: Durable Object `ROOM` e service `SHOOTER` → `docao-shooter-server`).
+node scripts/smoke2.mjs                         # fase 2: Ronco, Rabicho e Barro (wrangler dev usa MG_ORDER do wrangler.jsonc)

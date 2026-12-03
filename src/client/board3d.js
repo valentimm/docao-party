@@ -208,7 +208,10 @@ function animPig(pig, now) {
 export function settleMove(id, finalPos) { const pig = pigs.get(id); if (pig && pig.anim) pig.anim.m.finalPos = finalPos; }
 export function emote(id, e) { const pig = pigs.get(id); if (pig) floatText(e, pig.group.position.clone().add(new THREE.Vector3(0, 2.5, 0)), '#ffffff', 1400); }
 
+let paused = false;
+export function setPaused(v) { paused = !!v; }
 function tick() {
+  if (paused) { clock.getDelta(); return; }
   const dt = Math.min(0.05, clock.getDelta()); const now = performance.now(); const T = now / 1000;
   let order = null;
   for (const pig of pigs.values()) {

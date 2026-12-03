@@ -66,7 +66,7 @@ export class PartyRoom extends DurableObject {
   view() {
     const players = [...this.players.values()].map((p) => ({ id: p.id, nick: p.nick, skin: p.skin, host: p.host, conn: p.conn, pos: p.pos, milho: p.milho, coroas: p.coroas, lastPlace: p.lastPlace, done: p.mgScore !== null }));
     return { t: 'state', now: Date.now(), code: this.code, phase: this.phase, round: this.round, rounds: this.rounds, order: this.order, turn: this.current(),
-      deadline: this.deadline, coroaAt: this.coroaAt, mg: this.mg, results: this.results, final: this.final, players, max: MAX_PLAYERS };
+      deadline: this.deadline, coroaAt: this.coroaAt, mg: this.mg && { ...this.mg, srv: this.mg.srv && { alive: this.mg.srv.alive, out: this.mg.srv.out, holder: this.mg.srv.holder, lockUntil: this.mg.srv.lockUntil, ball: this.mg.srv.ball } }, results: this.results, final: this.final, players, max: MAX_PLAYERS };
   }
   push() { this.broadcast(this.view()); }
   toast(text, kind = 'info') { this.broadcast({ t: 'toast', text, kind }); }
@@ -92,6 +92,7 @@ export class PartyRoom extends DurableObject {
       case 'start': if (p.host && this.phase === 'lobby') this.startGame(); break;
       case 'roll': if (this.phase === 'turn' && this.current() === id) this.doRoll(id); break;
       case 'mg_done': this.mgDone(p, m.score); break;
+      case 'mg_act': if (this.phase === 'mg_play' && this.mg && this.mg.id === 'barro' && m.d && typeof m.d === 'object') this.barroPass(p.id, m.d.to); break;
       case 'mg_state': { // estado ao vivo do minigame (posição, pontos): repassa pros outros, no máximo ~15/s
         if (this.phase !== 'mg_play') break;
         const t = Date.now(); if (t - (p.relayAt || 0) < 60) break; p.relayAt = t;
@@ -220,7 +221,8 @@ export class PartyRoom extends DurableObject {
 
   startMinigame() {
     const pool = READY_MINIGAMES.filter((g) => g.id !== this.lastMg);
-    const g = (pool.length ? pool : READY_MINIGAMES)[Math.floor(Math.random() * (pool.length || READY_MINIGAMES.length))];
+    let g = (pool.length ? pool : READY_MINIGAMES)[Math.floor(Math.random() * (pool.length || READY_MINIGAMES.length))];
+    if (this.env.MG_ORDER) { const seq = String(this.env.MG_ORDER).split(','); this.mgSeq = (this.mgSeq || 0) + 1; g = minigameById(seq[(this.mgSeq - 1) % seq.length]) || g; } // só no teste local
     this.lastMg = g.id;
     for (const p of this.players.values()) p.mgScore = null;
     this.phase = 'mg_intro'; this.results = null;
@@ -232,22 +234,35 @@ export class PartyRoom extends DurableObject {
       const t = Date.now();
       this.mg.startAt = t + COUNT_MS; this.mg.endAt = this.mg.startAt + g.seconds * 1000;
       this.deadline = this.mg.endAt;
+      if (g.server) this.barroStart();
       this.push();
-      this.schedule(this.mg.endAt - t + 4000, () => this.finishMinigame());
+      this.schedule(this.mg.endAt - t + (g.server ? 200 : 4000), () => this.finishMinigame());
     });
   }
   mgDone(p, score) {
     if (this.phase !== 'mg_play' || p.mgScore !== null) return;
     const g = minigameById(this.mg.id);
-    const max = g.id === 'bacon' ? g.seconds * 1000 : 999;
+    if (g.server) return; // pontuação desse minigame é do servidor
+    const max = g.max || 999;
     const n = Number(score);
     p.mgScore = Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : 0;
     this.push();
     this.checkMgDone();
   }
-  checkMgDone() { if (this.phase === 'mg_play' && this.connected().every((p) => p.mgScore !== null)) this.finishMinigame(); }
+  checkMgDone() {
+    if (this.phase !== 'mg_play') return;
+    if (this.mg && this.mg.srv) { if (this.mg.srv.holder && !this.players.get(this.mg.srv.holder)?.conn) this.barroAfk(); return; }
+    if (this.connected().every((p) => p.mgScore !== null)) this.finishMinigame();
+  }
   finishMinigame() {
     if (this.phase !== 'mg_play') return;
+    if (this.mgTimer) { clearTimeout(this.mgTimer); this.mgTimer = null; }
+    if (this.mg && this.mg.srv) { // Barro: quem sobrou ganha; os outros pela ordem em que explodiram
+      const srv = this.mg.srv, n = srv.out.length + srv.alive.length;
+      srv.out.forEach((pid, k) => { const q = this.players.get(pid); if (q) q.mgScore = k + 1; });
+      srv.alive.forEach((pid) => { const q = this.players.get(pid); if (q) q.mgScore = n; });
+      srv.holder = null;
+    }
     const ps = [...this.players.values()];
     const scores = ps.map((p) => ({ id: p.id, score: p.mgScore === null ? -1 : p.mgScore }));
     const place = placements(scores);
@@ -266,6 +281,55 @@ export class PartyRoom extends DurableObject {
       this.toast(this.round === this.rounds ? 'Última rodada!' : `Rodada ${this.round} de ${this.rounds}`, 'big');
       this.beginTurn();
     });
+  }
+  // ---------- Barro Batata Quente: o servidor decide quem está com a bola e quando ela explode ----------
+  mgLater(ms, fn) { if (this.mgTimer) clearTimeout(this.mgTimer); this.mgTimer = setTimeout(() => { this.mgTimer = null; try { fn(); } catch (e) { console.log('erro barro', String(e && e.stack || e)); } }, Math.max(0, ms)); }
+  barroStart() {
+    const alive = shuffle([...this.players.values()].map((p) => p.id));
+    this.mg.srv = { alive, out: [], holder: null, lockUntil: 0, fuseAt: 0, ball: 0 };
+    this.mgLater(this.mg.startAt - Date.now() + 600, () => this.barroNewBall());
+  }
+  barroNewBall() {
+    const srv = this.mg.srv; if (this.phase !== 'mg_play' || !srv) return;
+    if (srv.alive.length <= 1) return this.finishMinigame();
+    srv.ball++;
+    srv.holder = srv.alive[Math.floor(Math.random() * srv.alive.length)];
+    srv.lockUntil = Date.now() + 700;
+    srv.fuseAt = Date.now() + 5000 + Math.random() * 6000 + (srv.alive.length > 5 ? 0 : 1000); // fica só no servidor
+    this.broadcast({ t: 'mg_ev', kind: 'ball', to: srv.holder });
+    this.push();
+    this.barroArm();
+  }
+  barroArm() { // próximo acontecimento: explosão ou passe automático de quem caiu
+    const srv = this.mg.srv; const h = this.players.get(srv.holder);
+    const afk = h && !h.conn ? Math.max(srv.lockUntil, Date.now()) + 900 - Date.now() : Infinity;
+    const boom = srv.fuseAt - Date.now();
+    if (afk < boom) this.mgLater(afk, () => this.barroAfk()); else this.mgLater(boom, () => this.barroBoom());
+  }
+  barroAfk() {
+    const srv = this.mg && this.mg.srv; if (!srv || !srv.holder) return;
+    const others = srv.alive.filter((x) => x !== srv.holder);
+    if (others.length) this.barroPass(srv.holder, others[Math.floor(Math.random() * others.length)], true); else this.barroArm();
+  }
+  barroPass(from, to, force = false) {
+    const srv = this.mg && this.mg.srv; if (!srv || srv.holder !== from) return;
+    if (!force && Date.now() < srv.lockUntil) return;
+    if (typeof to !== 'string' || to === from || !srv.alive.includes(to)) return;
+    srv.holder = to; srv.lockUntil = Date.now() + 550; // a bola voa um pouquinho antes de dar pra passar de novo
+    this.broadcast({ t: 'mg_ev', kind: 'pass', from, to });
+    this.push();
+    this.barroArm();
+  }
+  barroBoom() {
+    const srv = this.mg && this.mg.srv; if (!srv || !srv.holder || this.phase !== 'mg_play') return;
+    const id = srv.holder; srv.holder = null;
+    srv.alive = srv.alive.filter((x) => x !== id); srv.out.push(id);
+    const p = this.players.get(id);
+    this.broadcast({ t: 'mg_ev', kind: 'boom', id });
+    this.toast(`💥 O barro explodiu na mão de ${p ? p.nick : '?'}!`);
+    this.push();
+    if (srv.alive.length <= 1) this.mgLater(2500, () => this.finishMinigame());
+    else this.mgLater(2200, () => this.barroNewBall());
   }
   endGame() {
     this.phase = 'final'; this.deadline = 0; this.mg = null; this.round = this.rounds;

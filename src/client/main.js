@@ -2,10 +2,10 @@
 //  Docão Party: telas, conta (a mesma do Docão Shooter), sala online, tabuleiro e minigames.
 // ============================================================
 import './style.css';
-import { initBoard, setPlayers, setCoroa, setFocus, playMove, settleMove, emote } from './board3d.js';
+import { initBoard, setPlayers, setCoroa, setFocus, playMove, settleMove, emote, setPaused } from './board3d.js';
 import { portrait, portraitImage } from './studio.js';
 import { runMinigame } from './minigames/index.js';
-import { minigameById } from '../shared/minigames.js';
+import { minigameById, fmtScore } from '../shared/minigames.js';
 import { ROUND_OPTIONS, MAX_PLAYERS, COROA_PRICE, MINIGAME_PRIZES } from '../shared/board.js';
 import { SKINS } from '../shooter/skins.js';
 
@@ -131,6 +131,7 @@ function onMsg(m) {
   if (m.t === 'toast') { if (m.kind === 'big') banner(m.text); else toast(m.text); return; }
   if (m.t === 'emote') { emote(m.id, m.e); return; }
   if (m.t === 'move') { onMove(m); return; }
+  if (m.t === 'mg_ev') { if (mg) mg.onEvent(m); return; }
   if (m.t === 'mg_state') { if (mg) mg.onState(m.id, m.d); updateLive(m.id, m.d); return; }
   if (m.t === 'state') { if (!clockOff) clockOff = m.now - Date.now(); state = m; render(); }
 }
@@ -198,6 +199,7 @@ function playersForMg() { return state.players.map((p) => ({ id: p.id, nick: p.n
 function renderMinigame(s, phaseChanged) {
   const inMg = s.phase === 'mg_intro' || s.phase === 'mg_play' || s.phase === 'mg_result';
   $('mg').classList.toggle('hidden', !inMg);
+  setPaused(inMg); // tabuleiro fica escondido atrás do minigame: não precisa desenhar
   if (!inMg) { stopMinigame(); return; }
   const g = minigameById(s.mg ? s.mg.id : (mgKey.split(':')[0] || 'bacon')) || { name: 'Minigame', emoji: '🎲', how: '' };
   const card = $('mg-card');
@@ -220,24 +222,31 @@ function renderMinigame(s, phaseChanged) {
       for (const p of s.players) liveRows.set(p.id, document.getElementById('lv-' + p.id));
       mg = runMinigame({ id: s.mg.id, seed: s.mg.seed, startAt: s.mg.startAt, endAt: s.mg.endAt, me: myId, players: playersForMg(), serverNow, canvas,
         send: (d) => { send({ t: 'mg_state', d }); updateLive(myId, d); },
-        onFinish: (score) => { send({ t: 'mg_done', score }); toast(s.mg.id === 'bacon' ? `Você segurou ${(score / 1000).toFixed(1).replace('.', ',')} s` : `Você fez ${score} pontos`); } });
+        getSrv: () => (state && state.mg && state.mg.srv) || null,
+        act: (d) => send({ t: 'mg_act', d }),
+        onFinish: (score) => { send({ t: 'mg_done', score }); toast(`Você: ${fmtScore(s.mg.id, score)}`); } });
     }
     return;
   }
   // resultado
   stopMinigame();
   card.classList.remove('hidden');
-  const fmt = (sc) => g.id === 'bacon' ? `${(sc / 1000).toFixed(1).replace('.', ',')} s` : `${sc} pts`;
+  const fmt = (sc, place) => fmtScore(g.id, sc, place);
   card.innerHTML = `<div class="panel"><div class="mg-emoji">${g.emoji}</div><div class="mg-name">${esc(g.name)}</div><ul class="res">${(s.results || []).map((r) => { const p = s.players.find((x) => x.id === r.id) || { nick: '?', skin: 'classico' };
-    return `<li class="${r.id === myId ? 'me' : ''}"><span class="pl">${['🥇', '🥈', '🥉'][r.place - 1] || r.place + 'º'}</span>${faceImg(p.skin)}<span class="nm">${esc(p.nick)}</span><span>${fmt(r.score)}</span><span>${r.prize ? '+' + r.prize + ' 🌽' : ''}</span></li>`; }).join('')}</ul></div>`;
+    return `<li class="${r.id === myId ? 'me' : ''}"><span class="pl">${['🥇', '🥈', '🥉'][r.place - 1] || r.place + 'º'}</span>${faceImg(p.skin)}<span class="nm">${esc(p.nick)}</span><span>${fmt(r.score, r.place)}</span><span>${r.prize ? '+' + r.prize + ' 🌽' : ''}</span></li>`; }).join('')}</ul></div>`;
   $('mg-count').textContent = '';
 }
 let liveRows = new Map();
 function updateLive(id, d) {
   const el = liveRows.get(id); if (!el || !d) return;
-  const b = el.querySelector('b'); if (b) b.textContent = typeof d.s === 'number' ? (state && state.mg && state.mg.id === 'bacon' ? d.s.toFixed(1) + 's' : String(d.s)) : '-';
+  const b = el.querySelector('b'); if (b) b.textContent = typeof d.lv === 'string' ? d.lv : typeof d.s === 'number' ? (state && state.mg && state.mg.id === 'bacon' ? d.s.toFixed(1) + 's' : String(d.s)) : '-';
   el.classList.toggle('out', !!d.f);
 }
+function liveFromSrv() {
+  const srv = state && state.phase === 'mg_play' && state.mg && state.mg.srv; if (!srv) return;
+  for (const [id, el] of liveRows) { if (!el) continue; const out = srv.out.includes(id); el.classList.toggle('out', out); const b = el.querySelector('b'); if (b) b.textContent = out ? '💥' : srv.holder === id ? '🟤' : ''; }
+}
+setInterval(liveFromSrv, 200);
 function stopMinigame() { if (mg) { mg.destroy(); mg = null; } mgKey = ''; }
 setInterval(() => { // relógios do minigame
   if (!state) return;
