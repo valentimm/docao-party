@@ -92,7 +92,7 @@ export class PartyRoom extends DurableObject {
       case 'start': if (p.host && this.phase === 'lobby') this.startGame(); break;
       case 'roll': if (this.phase === 'turn' && this.current() === id) this.doRoll(id); break;
       case 'mg_done': this.mgDone(p, m.score); break;
-      case 'mg_act': if (this.phase === 'mg_play' && this.mg && m.d && typeof m.d === 'object') { if (this.mg.id === 'barro') this.barroPass(p.id, m.d.to); else if (this.mg.id === 'lama') this.lamaInput(p.id, m.d); } break;
+      case 'mg_act': if (this.phase === 'mg_play' && this.mg && m.d && typeof m.d === 'object') { if (this.mg.id === 'barro') this.barroPass(p.id, m.d.to); else if (this.mg.id === 'lama') this.lamaInput(p.id, m.d); else if (this.mg.id === 'kart') this.kartAct(p, m.d); } break;
       case 'mg_state': { // estado ao vivo do minigame (posição, pontos): repassa pros outros, no máximo ~15/s
         if (this.phase !== 'mg_play') break;
         const t = Date.now(); if (t - (p.relayAt || 0) < 60) break; p.relayAt = t;
@@ -227,7 +227,7 @@ export class PartyRoom extends DurableObject {
     for (const p of this.players.values()) p.mgScore = null;
     this.phase = 'mg_intro'; this.results = null;
     this.deadline = Date.now() + INTRO_MS;
-    this.mg = { id: g.id, seed: (Math.random() * 2 ** 31) | 0, startAt: 0, endAt: 0 };
+    this.mg = { id: g.id, seed: (Math.random() * 2 ** 31) | 0, startAt: 0, endAt: 0 }; this.trapSeq = 0;
     this.push();
     this.schedule(INTRO_MS, () => {
       this.phase = 'mg_play';
@@ -379,6 +379,26 @@ export class PartyRoom extends DurableObject {
       if (n > 1 && srv.alive.length <= 1 && !this.mgTimer) { this.mgLater(1500, () => this.finishMinigame()); }
     }
     this.broadcast({ t: 'mg_snap', R: +L.R.toFixed(2), p: [...L.pl.entries()].map(([id, q]) => [id, +q.x.toFixed(2), +q.z.toFixed(2), q.alive ? 1 : 0]) });
+  }
+  // ---------- Kart: o servidor é o dono das armadilhas (bacon no chão, lama arremessada) ----------
+  kartAct(p, d) {
+    const traps = this.mg.traps || (this.mg.traps = []);
+    const now = Date.now();
+    for (let i = traps.length - 1; i >= 0; i--) if (traps[i].until < now) traps.splice(i, 1);
+    if (d.a === 'trap') {
+      if (d.kind !== 'bacon' && d.kind !== 'lama') return;
+      const x = Number(d.x), z = Number(d.z); if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 300 || Math.abs(z) > 300) return;
+      if (now - (p.trapAt || 0) < 1200) return; p.trapAt = now;
+      const trap = { id: (this.trapSeq = (this.trapSeq || 0) + 1), kind: d.kind, x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, owner: p.id, at: now, until: now + (d.kind === 'bacon' ? 14000 : 9000) };
+      traps.push(trap); if (traps.length > 20) traps.shift();
+      this.broadcast({ t: 'mg_ev', kind: 'trap', trap });
+    } else if (d.a === 'hit') {
+      const i = traps.findIndex((tr) => tr.id === d.id && tr.kind === 'bacon'); if (i < 0) return;
+      traps.splice(i, 1);
+      this.broadcast({ t: 'mg_ev', kind: 'trapgone', id: d.id, by: p.id });
+    } else if (d.a === 'fx' && (d.fx === 'turbo' || d.fx === 'start')) { // só pra mostrar aos outros
+      this.broadcast({ t: 'mg_ev', kind: 'fx', id: p.id, fx: d.fx });
+    }
   }
   endGame() {
     this.phase = 'final'; this.deadline = 0; this.mg = null; this.round = this.rounds;

@@ -224,6 +224,7 @@ function renderMinigame(s, phaseChanged) {
       mg = runMinigame({ id: s.mg.id, seed: s.mg.seed, startAt: s.mg.startAt, endAt: s.mg.endAt, me: myId, players: playersForMg(), serverNow, canvas,
         send: (d) => { send({ t: 'mg_state', d }); updateLive(myId, d); },
         getSrv: () => (state && state.mg && state.mg.srv) || null,
+        getMg: () => (state && state.mg) || null,
         act: (d) => send({ t: 'mg_act', d }),
         onFinish: (score) => { send({ t: 'mg_done', score }); toast(`Você: ${fmtScore(s.mg.id, score)}`); } });
     }

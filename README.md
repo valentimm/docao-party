@@ -21,8 +21,8 @@ Jogo de tabuleiro estilo Mario Party do Docão: até **10 jogadores** por sala, 
 | 🌀 | Corrida do Rabicho | pronto |
 | 😴 | Ronco da Porca Véia | pronto |
 | 💣 | Barro Batata Quente | pronto (servidor decide quem está com a bola e quando explode) |
-| 🎳 | Boliche (adaptado do docao-boliche: 2 frames, todos ao mesmo tempo) | pronto |
-| 🏎️ | Kart (pista e física de `src/kart/`, copiadas do docao-kart; 1 volta) | pronto |
+| 🎳 | Boliche (adaptado do docao-boliche: 2 frames, todos ao mesmo tempo; arremesso em 3 toques: mira → força → efeito/curva) | pronto |
+| 🏎️ | Kart (pista, física e caixas de `src/kart/`, do docao-kart; 1 volta; turbo de largada, setas de turbo, drift com mini-turbo, itens 🌶️/🥓/🟤 — armadilhas controladas pelo servidor; botões na tela pro celular) | pronto |
 
 Cada minigame é um módulo em `src/client/minigames/` (`create(ctx)` → `update`, `draw`, `score`) e entra na lista de `src/shared/minigames.js`.
 
@@ -37,3 +37,4 @@ node scripts/smoke.mjs                          # 3 jogadores, dado e 2 minigame
 O deploy roda o arquivo gerado no `execute` da API da Cloudflare (bindings: Durable Object `ROOM` e service `SHOOTER` → `docao-shooter-server`).
 node scripts/smoke2.mjs                         # fase 2: Ronco, Rabicho e Barro (wrangler dev usa MG_ORDER do wrangler.jsonc)
 node scripts/smoke3.mjs                         # fase 3: Lama, Boliche e Kart (troque o MG_ORDER no wrangler.jsonc)
+node scripts/smoke4.mjs                         # ajustes: Boliche novo e Kart com itens (MG_ORDER=boliche,kart)

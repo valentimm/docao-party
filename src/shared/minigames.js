@@ -15,7 +15,7 @@ export const MINIGAMES = [
   { id: 'boliche', name: 'Boliche', emoji: '🎳', ready: true, seconds: 50, max: 40, unit: 'pts',
     how: 'Partida rápida de 2 frames, cada um na sua pista ao mesmo tempo. Segure, mire arrastando pro lado e jogue a bola pra cima (ou ← → e espaço). Strike vale +10, spare +5.' },
   { id: 'kart', name: 'Kart', emoji: '🏎️', ready: true, seconds: 60, max: 17000, unit: 'kart',
-    how: 'Uma volta na pista da feira do Docão Kart! O kart acelera sozinho: vire com ← → ou segurando no lado esquerdo/direito da tela. Quem fechar a volta primeiro ganha.' },
+    how: 'Uma volta na pista da feira do Docão Kart! O kart acelera sozinho. Vire com ◀ ▶ (ou ← →), segure DRIFT (Shift) na curva e solte pra ganhar mini-turbo, passe nas setas laranja pra turbo e pegue as caixas ? (ITEM = espaço): 🌶️ Pimenta = turbo, 🥓 Bacon = cai atrás e faz rodar, 🟤 Lama = jogada pra frente e deixa lento. Aperte ITEM no "1" pra largar com turbo! Quem fechar a volta primeiro ganha.' },
 ];
 export const READY_MINIGAMES = MINIGAMES.filter((m) => m.ready);
 export const minigameById = (id) => MINIGAMES.find((m) => m.id === id);
