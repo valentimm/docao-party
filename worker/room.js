@@ -1,0 +1,275 @@
+// ============================================================
+//  Sala do Docão Party (Durable Object): lobby, turnos, dado, casas, minigames e placar.
+//  Estado só em memória (a sala vive enquanto alguém estiver conectado).
+// ============================================================
+import { DurableObject } from 'cloudflare:workers';
+import { MAX_PLAYERS, ROUND_OPTIONS, DEFAULT_ROUNDS, COROA_PRICE, START_MILHO, BOARD, N_SPACES, EVENTS, SPACE_INFO, rollDice, standings, placements, prizeFor } from '../src/shared/board.js';
+import { READY_MINIGAMES, minigameById } from '../src/shared/minigames.js';
+import { SKINS, skinOk } from '../src/shooter/skins.js';
+
+const SHOOTER_URL = 'https://docao-shooter-server.valentimm.workers.dev';
+const DICE_MS = 1300, STEP_MS = 330, LAND_MS = 1900, COROA_MS = 1600;
+const TURN_MS = 20000, AFK_MS = 2500, INTRO_MS = 9000, COUNT_MS = 3000, RESULT_MS = 7500;
+
+// Confere o token na API de contas do Docão Shooter (a mesma conta). Devolve { nick, skin, custom } ou null.
+async function verifyToken(env, token) {
+  if (typeof token !== 'string' || token.length < 10 || token.length > 300) return null;
+  const headers = { Authorization: 'Bearer ' + token };
+  let r;
+  try {
+    if (env.SHOOTER) r = await env.SHOOTER.fetch(new Request(SHOOTER_URL + '/api/me', { headers }));
+    else r = await fetch((env.AUTH_URL || SHOOTER_URL) + '/api/me', { headers });
+  } catch (e) { return null; }
+  if (!r.ok) return null;
+  const d = await r.json().catch(() => null);
+  const a = d && d.account;
+  if (!a || typeof a.nick !== 'string') return null;
+  return { nick: a.nick.slice(0, 24), skin: typeof a.skin === 'string' ? a.skin : null, custom: typeof a.custom === 'string' ? a.custom : null };
+}
+
+const shuffle = (arr) => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
+
+export class PartyRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.code = '';
+    this.players = new Map(); // id -> jogador
+    this.socks = new Map(); // ws -> id (ou null antes do login)
+    this.timer = null;
+    this.reset();
+  }
+  reset() {
+    this.phase = 'lobby'; this.round = 0; this.rounds = this.rounds || DEFAULT_ROUNDS; this.order = []; this.turnIdx = 0;
+    this.deadline = 0; this.coroaAt = 0; this.mg = null; this.results = null; this.final = null; this.lastMg = null; this.log = [];
+    for (const p of this.players.values()) Object.assign(p, { pos: 0, milho: START_MILHO, coroas: 0, mgScore: null, lastPlace: null });
+  }
+
+  async fetch(req) {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('esperava websocket', { status: 426 });
+    this.code = this.code || (new URL(req.url).pathname.split('/').pop() || '').toUpperCase();
+    const pair = new WebSocketPair(); const [client, server] = Object.values(pair);
+    server.accept();
+    this.socks.set(server, null);
+    server.addEventListener('message', (ev) => { this.onMessage(server, ev.data).catch((e) => console.log('erro msg', String(e && e.stack || e))); });
+    const gone = () => this.onClose(server);
+    server.addEventListener('close', gone); server.addEventListener('error', gone);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  send(ws, msg) { try { ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg)); } catch (e) { /* caiu */ } }
+  broadcast(msg, except = null) { const s = JSON.stringify(msg); for (const [ws, id] of this.socks) if (id && ws !== except) this.send(ws, s); }
+  sockOf(id) { for (const [ws, pid] of this.socks) if (pid === id) return ws; return null; }
+  schedule(ms, fn) { if (this.timer) clearTimeout(this.timer); this.timer = setTimeout(() => { this.timer = null; try { fn(); } catch (e) { console.log('erro timer', String(e && e.stack || e)); } }, Math.max(0, ms)); }
+  current() { return this.order[this.turnIdx] || null; }
+  connected() { return [...this.players.values()].filter((p) => p.conn); }
+
+  view() {
+    const players = [...this.players.values()].map((p) => ({ id: p.id, nick: p.nick, skin: p.skin, host: p.host, conn: p.conn, pos: p.pos, milho: p.milho, coroas: p.coroas, lastPlace: p.lastPlace, done: p.mgScore !== null }));
+    return { t: 'state', now: Date.now(), code: this.code, phase: this.phase, round: this.round, rounds: this.rounds, order: this.order, turn: this.current(),
+      deadline: this.deadline, coroaAt: this.coroaAt, mg: this.mg, results: this.results, final: this.final, players, max: MAX_PLAYERS };
+  }
+  push() { this.broadcast(this.view()); }
+  toast(text, kind = 'info') { this.broadcast({ t: 'toast', text, kind }); }
+  fixHost() {
+    const ps = [...this.players.values()];
+    if (ps.some((p) => p.host && p.conn)) return;
+    ps.forEach((p) => { p.host = false; });
+    const h = ps.filter((p) => p.conn).sort((a, b) => a.joinedAt - b.joinedAt)[0] || ps[0];
+    if (h) h.host = true;
+  }
+
+  async onMessage(ws, raw) {
+    if (typeof raw !== 'string' || raw.length > 2000) return;
+    let m; try { m = JSON.parse(raw); } catch (e) { return; }
+    if (!m || typeof m.t !== 'string') return;
+    const id = this.socks.get(ws);
+    if (m.t === 'hello') return this.hello(ws, m);
+    if (!id) return;
+    const p = this.players.get(id); if (!p) return;
+    switch (m.t) {
+      case 'skin': if (this.phase === 'lobby' && this.skinAllowed(p, m.skin)) { p.skin = m.skin; this.push(); } break;
+      case 'rounds': if (p.host && this.phase === 'lobby' && ROUND_OPTIONS.includes(m.n)) { this.rounds = m.n; this.push(); } break;
+      case 'start': if (p.host && this.phase === 'lobby') this.startGame(); break;
+      case 'roll': if (this.phase === 'turn' && this.current() === id) this.doRoll(id); break;
+      case 'mg_done': this.mgDone(p, m.score); break;
+      case 'mg_state': { // estado ao vivo do minigame (posição, pontos): repassa pros outros, no máximo ~15/s
+        if (this.phase !== 'mg_play') break;
+        const t = Date.now(); if (t - (p.relayAt || 0) < 60) break; p.relayAt = t;
+        if (m.d && JSON.stringify(m.d).length < 300) this.broadcast({ t: 'mg_state', id, d: m.d }, ws);
+        break;
+      }
+      case 'again': if (p.host && this.phase === 'final') { for (const [pid, q] of this.players) if (!q.conn) this.players.delete(pid); this.reset(); this.fixHost(); this.push(); } break;
+      case 'emote': { const t = Date.now(); if (t - (p.emoteAt || 0) > 1500 && typeof m.e === 'string' && m.e.length <= 8) { p.emoteAt = t; this.broadcast({ t: 'emote', id, e: m.e }); } break; }
+      case 'ping': this.send(ws, { t: 'pong', now: Date.now(), c: m.c }); break;
+    }
+  }
+  skinAllowed(p, skin) {
+    if (typeof skin !== 'string') return false;
+    if (SKINS.some((s) => s.id === skin)) return true;
+    return !!p.custom && skin === p.custom && skinOk(skin); // visual personalizado: só o que a conta já tem equipado no Shooter
+  }
+
+  async hello(ws, m) {
+    if (this.socks.get(ws)) return;
+    const acc = await verifyToken(this.env, m.token);
+    if (!this.socks.has(ws)) return; // fechou enquanto conferia
+    if (!acc) { this.send(ws, { t: 'error', code: 'auth', text: 'Sua sessão expirou. Entre de novo com a conta do Docão Shooter.' }); return ws.close(4001, 'auth'); }
+    const id = acc.nick.toLowerCase();
+    let p = this.players.get(id);
+    if (!p) {
+      if (this.phase !== 'lobby') { this.send(ws, { t: 'error', code: 'started', text: 'Essa partida já começou. Espere acabar ou crie outra sala.' }); return ws.close(4002, 'started'); }
+      if (this.players.size >= MAX_PLAYERS) { this.send(ws, { t: 'error', code: 'full', text: `A sala está cheia (máximo ${MAX_PLAYERS}).` }); return ws.close(4003, 'full'); }
+      p = { id, nick: acc.nick, custom: acc.custom, skin: 'classico', host: false, conn: true, joinedAt: Date.now(), pos: 0, milho: START_MILHO, coroas: 0, mgScore: null, lastPlace: null };
+      p.custom = acc.custom;
+      const want = typeof m.skin === 'string' ? m.skin : acc.skin;
+      p.skin = this.skinAllowed(p, want) ? want : this.skinAllowed(p, acc.skin) ? acc.skin : 'classico';
+      this.players.set(id, p);
+    } else {
+      const old = this.sockOf(id); if (old && old !== ws) { this.socks.delete(old); this.send(old, { t: 'error', code: 'dup', text: 'Você entrou nessa sala em outra aba.' }); try { old.close(4004, 'dup'); } catch (e) { /* */ } }
+      p.conn = true; p.custom = acc.custom;
+    }
+    this.socks.set(ws, id);
+    this.fixHost();
+    this.send(ws, { t: 'welcome', id, skins: SKINS.map((s) => ({ id: s.id, name: s.name })), custom: p.custom && skinOk(p.custom) ? p.custom : null });
+    this.toast(`${p.nick} entrou na sala`);
+    this.push();
+  }
+
+  onClose(ws) {
+    if (!this.socks.has(ws)) return;
+    const id = this.socks.get(ws); this.socks.delete(ws);
+    if (!id) return;
+    const p = this.players.get(id); if (!p || this.sockOf(id)) return;
+    if (this.phase === 'lobby') this.players.delete(id); else p.conn = false;
+    this.fixHost();
+    this.toast(`${p.nick} saiu`);
+    if (this.phase === 'turn' && this.current() === id) this.beginTurn(); // vez de quem caiu: rola sozinho rapidinho
+    if (this.phase === 'mg_play') this.checkMgDone();
+    if (!this.connected().length && this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.push();
+  }
+
+  startGame() {
+    const ps = this.connected(); if (!ps.length) return;
+    for (const [pid, q] of this.players) if (!q.conn) this.players.delete(pid);
+    this.reset();
+    this.order = shuffle(ps.map((p) => p.id));
+    this.round = 1; this.turnIdx = 0;
+    this.coroaAt = this.pickCoroaSpot(-1);
+    this.toast('A partida começou! A ordem foi sorteada.', 'big');
+    this.beginTurn();
+  }
+  pickCoroaSpot(avoid) {
+    const ok = BOARD.filter((s) => s.type !== 'inicio' && s.i !== avoid && Math.abs(s.i - avoid) > 3);
+    return ok[Math.floor(Math.random() * ok.length)].i;
+  }
+  beginTurn() {
+    const id = this.current(); const p = this.players.get(id);
+    if (!p) return this.nextTurn();
+    this.phase = 'turn';
+    const wait = p.conn ? TURN_MS : AFK_MS;
+    this.deadline = Date.now() + wait;
+    this.schedule(wait, () => this.doRoll(id));
+    this.push();
+  }
+  doRoll(id) {
+    if (this.phase !== 'turn' || this.current() !== id) return;
+    const p = this.players.get(id);
+    const roll = rollDice();
+    const path = [], events = [];
+    let pos = p.pos;
+    for (let s = 1; s <= roll; s++) {
+      pos = (pos + 1) % N_SPACES; path.push(pos);
+      if (pos === this.coroaAt) {
+        if (p.milho >= COROA_PRICE) { p.milho -= COROA_PRICE; p.coroas++; this.coroaAt = this.pickCoroaSpot(pos); events.push({ step: s, kind: 'coroa', ok: true, moved: this.coroaAt }); }
+        else events.push({ step: s, kind: 'coroa', ok: false });
+      }
+    }
+    p.pos = pos;
+    const type = BOARD[pos].type; const land = { type, delta: 0, text: '' };
+    const give = (q, n) => { const before = q.milho; q.milho = Math.max(0, q.milho + n); return q.milho - before; };
+    if (type === 'azul' || type === 'vermelha' || type === 'lama') {
+      land.delta = give(p, SPACE_INFO[type].milho);
+      land.text = type === 'azul' ? `+${land.delta} 🌽` : type === 'lama' ? `Atolou no lamaçal: ${land.delta} 🌽` : `${land.delta} 🌽`;
+    } else if (type === 'sorte') {
+      const others = [...this.players.values()].filter((q) => q.id !== id);
+      let ev = EVENTS[Math.floor(Math.random() * EVENTS.length)];
+      if ((ev.id === 'troca' || ev.id === 'imposto') && !others.length) ev = EVENTS[0];
+      land.event = ev.id; land.text = ev.text;
+      if (ev.id === 'lavagem') land.delta = give(p, 6);
+      else if (ev.id === 'roubo') land.delta = give(p, -4);
+      else if (ev.id === 'banho') { for (const q of this.players.values()) give(q, 2); land.delta = 2; }
+      else if (ev.id === 'troca') { const q = others[Math.floor(Math.random() * others.length)]; [p.pos, q.pos] = [q.pos, p.pos]; land.swap = q.id; land.text = `Redemoinho de lama! Você trocou de lugar com ${q.nick}.`; }
+      else if (ev.id === 'imposto') {
+        const top = standings(others)[0]; const n = Math.min(5, top.milho); top.milho -= n; p.milho += n; land.delta = n; land.from = top.id;
+        land.text = n ? `Taxa do chiqueiro: ${top.nick} te pagou ${n} 🌽` : `Taxa do chiqueiro: ${top.nick} estava sem milho!`;
+      }
+    }
+    this.phase = 'moving';
+    this.deadline = 0;
+    const ms = DICE_MS + roll * STEP_MS + events.length * COROA_MS + LAND_MS;
+    this.broadcast({ t: 'move', id, roll, from: path.length ? (path[0] - 1 + N_SPACES) % N_SPACES : pos, path, events, land, ms });
+    this.push();
+    this.schedule(ms, () => this.nextTurn());
+  }
+  nextTurn() {
+    this.turnIdx++;
+    if (this.turnIdx >= this.order.length) return this.startMinigame();
+    this.beginTurn();
+  }
+
+  startMinigame() {
+    const pool = READY_MINIGAMES.filter((g) => g.id !== this.lastMg);
+    const g = (pool.length ? pool : READY_MINIGAMES)[Math.floor(Math.random() * (pool.length || READY_MINIGAMES.length))];
+    this.lastMg = g.id;
+    for (const p of this.players.values()) p.mgScore = null;
+    this.phase = 'mg_intro'; this.results = null;
+    this.deadline = Date.now() + INTRO_MS;
+    this.mg = { id: g.id, seed: (Math.random() * 2 ** 31) | 0, startAt: 0, endAt: 0 };
+    this.push();
+    this.schedule(INTRO_MS, () => {
+      this.phase = 'mg_play';
+      const t = Date.now();
+      this.mg.startAt = t + COUNT_MS; this.mg.endAt = this.mg.startAt + g.seconds * 1000;
+      this.deadline = this.mg.endAt;
+      this.push();
+      this.schedule(this.mg.endAt - t + 4000, () => this.finishMinigame());
+    });
+  }
+  mgDone(p, score) {
+    if (this.phase !== 'mg_play' || p.mgScore !== null) return;
+    const g = minigameById(this.mg.id);
+    const max = g.id === 'bacon' ? g.seconds * 1000 : 999;
+    const n = Number(score);
+    p.mgScore = Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : 0;
+    this.push();
+    this.checkMgDone();
+  }
+  checkMgDone() { if (this.phase === 'mg_play' && this.connected().every((p) => p.mgScore !== null)) this.finishMinigame(); }
+  finishMinigame() {
+    if (this.phase !== 'mg_play') return;
+    const ps = [...this.players.values()];
+    const scores = ps.map((p) => ({ id: p.id, score: p.mgScore === null ? -1 : p.mgScore }));
+    const place = placements(scores);
+    this.results = scores.map((s) => {
+      const p = this.players.get(s.id); const prize = s.score >= 0 ? prizeFor(place[s.id]) : 0;
+      p.milho += prize; p.lastPlace = place[s.id];
+      return { id: s.id, score: Math.max(0, s.score), place: place[s.id], prize };
+    }).sort((a, b) => a.place - b.place);
+    this.phase = 'mg_result';
+    this.deadline = Date.now() + RESULT_MS;
+    this.push();
+    this.schedule(RESULT_MS, () => {
+      this.round++;
+      if (this.round > this.rounds) return this.endGame();
+      this.turnIdx = 0; this.mg = null; this.results = null;
+      this.toast(this.round === this.rounds ? 'Última rodada!' : `Rodada ${this.round} de ${this.rounds}`, 'big');
+      this.beginTurn();
+    });
+  }
+  endGame() {
+    this.phase = 'final'; this.deadline = 0; this.mg = null; this.round = this.rounds;
+    this.final = standings([...this.players.values()]).map((p, k) => ({ id: p.id, place: k + 1, coroas: p.coroas, milho: p.milho }));
+    this.push();
+  }
+}

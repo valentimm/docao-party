@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#2a1408">
+<title>Docão Party</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect x='14' y='14' width='72' height='72' rx='16' fill='%23ffd23f'/%3E%3Ccircle cx='34' cy='34' r='7' fill='%23300'/%3E%3Ccircle cx='66' cy='66' r='7' fill='%23300'/%3E%3Ccircle cx='50' cy='50' r='7' fill='%23300'/%3E%3C/svg%3E">
+<script type="module" src="/src/client/main.js"></script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<section id="s-login" class="screen hidden">
+  <div class="panel">
+    <h1 class="logo">Docão<span>PARTY</span></h1>
+    <p class="sub">Tabuleiro, dado e minigames bobos pra até 10 porquinhos.</p>
+    <form id="login-form" autocomplete="on">
+      <input id="l-nick" class="field" placeholder="Seu nick do Docão Shooter" autocomplete="username" maxlength="24" required>
+      <input id="l-pass" class="field" type="password" placeholder="Senha" autocomplete="current-password" maxlength="128" required>
+      <button class="btn big" type="submit">Entrar</button>
+    </form>
+    <p id="l-err" class="err"></p>
+    <p class="hint">Use a mesma conta do <b>Docão Shooter</b>. Ainda não tem? Crie lá no Shooter e volta aqui.</p>
+  </div>
+</section>
+
+<section id="s-home" class="screen hidden">
+  <div class="panel">
+    <h1 class="logo small">Docão<span>PARTY</span></h1>
+    <p class="sub">Oi, <b id="h-nick"></b>!</p>
+    <button id="h-create" class="btn big">Criar sala</button>
+    <div class="label">ou entre com o código</div>
+    <form id="join-form" class="row">
+      <input id="h-code" class="field code" placeholder="ABCD" maxlength="4" autocapitalize="characters" autocomplete="off">
+      <button class="btn" type="submit">Entrar</button>
+    </form>
+    <p id="h-err" class="err"></p>
+    <button id="h-logout" class="btn small ghost">Sair da conta</button>
+  </div>
+</section>
+
+<section id="s-room" class="screen hidden">
+  <div class="panel wide">
+    <div class="room-head">
+      <div><div class="label">Sala</div><div id="r-code" class="bigcode">----</div></div>
+      <button id="r-share" class="btn small ghost">Copiar convite</button>
+    </div>
+    <div class="room-cols">
+      <div class="col">
+        <div class="label">Jogadores <span id="r-count"></span></div>
+        <ul id="r-players" class="plist"></ul>
+      </div>
+      <div class="col">
+        <div class="label">Sua skin (do Docão Shooter)</div>
+        <div class="skinpick">
+          <button id="sk-prev" class="arrow">‹</button>
+          <div class="skinbox"><img id="sk-img" alt=""><div id="sk-name"></div></div>
+          <button id="sk-next" class="arrow">›</button>
+        </div>
+        <div class="label">Rodadas</div>
+        <div id="r-rounds" class="seg"></div>
+      </div>
+    </div>
+    <button id="r-start" class="btn big">Começar!</button>
+    <p id="r-wait" class="sub"></p>
+    <button id="r-leave" class="btn small ghost">Sair da sala</button>
+  </div>
+</section>
+
+<div id="hud" class="hidden">
+  <div id="h-round" class="pill"></div>
+  <ul id="h-players"></ul>
+  <div id="h-turn"></div>
+  <button id="h-roll" class="btn big hidden">🎲 Jogar o dado</button>
+  <div id="h-emotes"><button data-e="🐷">🐷</button><button data-e="😂">😂</button><button data-e="😡">😡</button><button data-e="👏">👏</button></div>
+</div>
+
+<div id="mg" class="hidden">
+  <canvas id="mg-canvas"></canvas>
+  <div id="mg-live"></div>
+  <div id="mg-timer" class="pill"></div>
+  <div id="mg-count"></div>
+  <div id="mg-card" class="hidden"></div>
+</div>
+
+<section id="s-final" class="screen hidden">
+  <div class="panel wide">
+    <h1 class="logo small">Fim de<span>FESTA!</span></h1>
+    <ol id="f-list" class="podium"></ol>
+    <button id="f-again" class="btn big">Jogar de novo</button>
+    <p id="f-wait" class="sub"></p>
+    <button id="f-leave" class="btn small ghost">Sair da sala</button>
+  </div>
+</section>
+
+<div id="toasts"></div>
+<div id="banner" class="hidden"></div>
+</body>
+</html>

@@ -1,0 +1,69 @@
+// ============================================================
+//  Moldura dos minigames: canvas 2D, entrada (teclado/toque), relógio do servidor, estado ao vivo dos outros.
+//  Cada minigame exporta create(ctx) -> { update(dt, t), draw(g, W, H, t), score(), onState?(id, d), destroy? }.
+//  t = segundos desde a largada (relógio do servidor). O jogo chama ctx.finish(score) quando acaba pra você.
+// ============================================================
+import { mulberry32 } from '../../shared/board.js';
+import * as bacon from './bacon.js';
+import * as chuva from './chuva.js';
+
+export const GAMES = { bacon, chuva };
+
+export function runMinigame({ id, seed, startAt, endAt, me, players, serverNow, send, onFinish, canvas }) {
+  const mod = GAMES[id]; if (!mod) return null;
+  const g = canvas.getContext('2d');
+  const input = { left: false, right: false, px: null, down: false, mash: 0 };
+  let finished = false, raf = 0, last = performance.now(), lastSend = 0, W = 0, H = 0, dpr = 1;
+  const others = new Map();
+  const ctx = {
+    me, players, input, rng: mulberry32(seed), seed,
+    duration: (endAt - startAt) / 1000,
+    sendState(d, force = false) { const t = performance.now(); if (force || t - lastSend > 90) { lastSend = t; send(d); } },
+    others,
+    finish(score) { if (finished) return; finished = true; onFinish(score); },
+    get finished() { return finished; },
+  };
+  const game = mod.create(ctx);
+  const resize = () => { dpr = Math.min(2, window.devicePixelRatio || 1); W = canvas.clientWidth; H = canvas.clientHeight; canvas.width = W * dpr; canvas.height = H * dpr; };
+  resize(); window.addEventListener('resize', resize);
+  const key = (e, v) => {
+    const k = e.key.toLowerCase();
+    if (k === 'arrowleft' || k === 'a') input.left = v; else if (k === 'arrowright' || k === 'd') input.right = v; else if (k === ' ' && v && !e.repeat) input.mash++; else return;
+    e.preventDefault();
+  };
+  const kd = (e) => key(e, true), ku = (e) => key(e, false);
+  const pm = (e) => { const r = canvas.getBoundingClientRect(); input.px = (e.clientX - r.left) / r.width; };
+  const pd = (e) => { input.down = true; input.mash++; pm(e); };
+  const pu = () => { input.down = false; };
+  window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
+  canvas.addEventListener('pointermove', pm); canvas.addEventListener('pointerdown', pd); window.addEventListener('pointerup', pu);
+  const loop = () => {
+    raf = requestAnimationFrame(loop);
+    const nowP = performance.now(); const dt = Math.min(0.25, (nowP - last) / 1000); last = nowP;
+    const t = (serverNow() - startAt) / 1000;
+    if (t >= 0 && !finished) {
+      game.update(dt, t);
+      if (!finished && serverNow() >= endAt) ctx.finish(game.score());
+    }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    game.draw(g, W, H, Math.max(0, t));
+  };
+  loop();
+  return {
+    onState(pid, d) { others.set(pid, d); if (game.onState) game.onState(pid, d); },
+    destroy() { cancelAnimationFrame(raf); window.removeEventListener('resize', resize); window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku);
+      canvas.removeEventListener('pointermove', pm); canvas.removeEventListener('pointerdown', pd); window.removeEventListener('pointerup', pu); if (game.destroy) game.destroy(); },
+    get finished() { return finished; },
+    score: () => game.score(),
+  };
+}
+
+// utilidades de desenho compartilhadas
+export function drawFace(g, img, x, y, size, alpha = 1) {
+  if (!img || !img.complete || !img.naturalWidth) { g.fillStyle = '#f8b22e'; g.beginPath(); g.arc(x, y, size / 2, 0, Math.PI * 2); g.fill(); return; }
+  g.save(); g.globalAlpha = alpha; g.drawImage(img, x - size / 2, y - size * 0.6, size, size * 1.2); g.restore();
+}
+export function bigText(g, text, x, y, size, fill = '#ffd23f', stroke = '#3b2418') {
+  g.font = `900 ${size}px Trebuchet MS, Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = size / 6; g.strokeStyle = stroke; g.strokeText(text, x, y); g.fillStyle = fill; g.fillText(text, x, y);
+}
