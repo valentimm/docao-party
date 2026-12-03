@@ -17,12 +17,12 @@ Jogo de tabuleiro estilo Mario Party do Docão: até **10 jogadores** por sala, 
 |---|---|---|
 | 🥓 | Bacon Equilibrista | pronto |
 | 🌽 | Chuva de Comida | pronto |
-| 🟤 | Lama Escorregadia | próxima fase |
+| 🟤 | Lama Escorregadia | pronto (física no servidor, 20x/s) |
 | 🌀 | Corrida do Rabicho | pronto |
 | 😴 | Ronco da Porca Véia | pronto |
 | 💣 | Barro Batata Quente | pronto (servidor decide quem está com a bola e quando explode) |
-| 🎳 | Boliche (do docao-boliche) | próxima fase |
-| 🏎️ | Kart (do docao-kart, 1 volta) | próxima fase |
+| 🎳 | Boliche (adaptado do docao-boliche: 2 frames, todos ao mesmo tempo) | pronto |
+| 🏎️ | Kart (pista e física de `src/kart/`, copiadas do docao-kart; 1 volta) | pronto |
 
 Cada minigame é um módulo em `src/client/minigames/` (`create(ctx)` → `update`, `draw`, `score`) e entra na lista de `src/shared/minigames.js`.
 
@@ -36,3 +36,4 @@ node scripts/smoke.mjs                          # 3 jogadores, dado e 2 minigame
 ```
 O deploy roda o arquivo gerado no `execute` da API da Cloudflare (bindings: Durable Object `ROOM` e service `SHOOTER` → `docao-shooter-server`).
 node scripts/smoke2.mjs                         # fase 2: Ronco, Rabicho e Barro (wrangler dev usa MG_ORDER do wrangler.jsonc)
+node scripts/smoke3.mjs                         # fase 3: Lama, Boliche e Kart (troque o MG_ORDER no wrangler.jsonc)

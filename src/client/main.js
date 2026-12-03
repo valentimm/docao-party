@@ -132,6 +132,7 @@ function onMsg(m) {
   if (m.t === 'emote') { emote(m.id, m.e); return; }
   if (m.t === 'move') { onMove(m); return; }
   if (m.t === 'mg_ev') { if (mg) mg.onEvent(m); return; }
+  if (m.t === 'mg_snap') { if (mg) mg.onEvent({ ...m, kind: 'snap' }); return; }
   if (m.t === 'mg_state') { if (mg) mg.onState(m.id, m.d); updateLive(m.id, m.d); return; }
   if (m.t === 'state') { if (!clockOff) clockOff = m.now - Date.now(); state = m; render(); }
 }
@@ -244,7 +245,7 @@ function updateLive(id, d) {
 }
 function liveFromSrv() {
   const srv = state && state.phase === 'mg_play' && state.mg && state.mg.srv; if (!srv) return;
-  for (const [id, el] of liveRows) { if (!el) continue; const out = srv.out.includes(id); el.classList.toggle('out', out); const b = el.querySelector('b'); if (b) b.textContent = out ? '💥' : srv.holder === id ? '🟤' : ''; }
+  for (const [id, el] of liveRows) { if (!el) continue; const out = srv.out.includes(id); el.classList.toggle('out', out); const b = el.querySelector('b'); if (b) b.textContent = out ? (state.mg.id === 'lama' ? '🫠' : '💥') : srv.holder === id ? '🟤' : ''; }
 }
 setInterval(liveFromSrv, 200);
 function stopMinigame() { if (mg) { mg.destroy(); mg = null; } mgKey = ''; }

@@ -1,7 +1,7 @@
 // 🌀 Corrida do Rabicho: toque rápido pra girar o rabinho feito hélice; no fim do tempo o Docão sai voando.
 import { drawFace, bigText } from './index.js';
 
-const MASH = 8, FLY = 4.5, MIN_GAP = 1 / 15; // no máximo 15 toques por segundo contam
+const MASH = 8, FLY = 4.5, MIN_GAP = 1 / 16; // no máximo 15 toques por segundo contam
 export function create(ctx) {
   const me = ctx.players.find((p) => p.id === ctx.me);
   const windK = 0.95 + ctx.rng() * 0.1; // mesmo vento pra todos

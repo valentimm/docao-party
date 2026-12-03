@@ -92,7 +92,7 @@ export class PartyRoom extends DurableObject {
       case 'start': if (p.host && this.phase === 'lobby') this.startGame(); break;
       case 'roll': if (this.phase === 'turn' && this.current() === id) this.doRoll(id); break;
       case 'mg_done': this.mgDone(p, m.score); break;
-      case 'mg_act': if (this.phase === 'mg_play' && this.mg && this.mg.id === 'barro' && m.d && typeof m.d === 'object') this.barroPass(p.id, m.d.to); break;
+      case 'mg_act': if (this.phase === 'mg_play' && this.mg && m.d && typeof m.d === 'object') { if (this.mg.id === 'barro') this.barroPass(p.id, m.d.to); else if (this.mg.id === 'lama') this.lamaInput(p.id, m.d); } break;
       case 'mg_state': { // estado ao vivo do minigame (posição, pontos): repassa pros outros, no máximo ~15/s
         if (this.phase !== 'mg_play') break;
         const t = Date.now(); if (t - (p.relayAt || 0) < 60) break; p.relayAt = t;
@@ -234,7 +234,7 @@ export class PartyRoom extends DurableObject {
       const t = Date.now();
       this.mg.startAt = t + COUNT_MS; this.mg.endAt = this.mg.startAt + g.seconds * 1000;
       this.deadline = this.mg.endAt;
-      if (g.server) this.barroStart();
+      if (g.id === 'barro') this.barroStart(); else if (g.id === 'lama') this.lamaStart();
       this.push();
       this.schedule(this.mg.endAt - t + (g.server ? 200 : 4000), () => this.finishMinigame());
     });
@@ -257,7 +257,8 @@ export class PartyRoom extends DurableObject {
   finishMinigame() {
     if (this.phase !== 'mg_play') return;
     if (this.mgTimer) { clearTimeout(this.mgTimer); this.mgTimer = null; }
-    if (this.mg && this.mg.srv) { // Barro: quem sobrou ganha; os outros pela ordem em que explodiram
+    if (this.mgLoop) { clearInterval(this.mgLoop); this.mgLoop = null; }
+    if (this.mg && this.mg.srv) { // Barro e Lama: quem sobrou ganha; os outros pela ordem em que explodiram
       const srv = this.mg.srv, n = srv.out.length + srv.alive.length;
       srv.out.forEach((pid, k) => { const q = this.players.get(pid); if (q) q.mgScore = k + 1; });
       srv.alive.forEach((pid) => { const q = this.players.get(pid); if (q) q.mgScore = n; });
@@ -330,6 +331,54 @@ export class PartyRoom extends DurableObject {
     this.push();
     if (srv.alive.length <= 1) this.mgLater(2500, () => this.finishMinigame());
     else this.mgLater(2200, () => this.barroNewBall());
+  }
+  // ---------- Lama Escorregadia: física rodando no servidor (20x por segundo), clientes só mandam a direção ----------
+  lamaStart() {
+    const ids = shuffle([...this.players.keys()]); const n = ids.length, R0 = 9;
+    this.mg.srv = { alive: ids.slice(), out: [] };
+    this.lama = { R: R0, pl: new Map() };
+    ids.forEach((id, i) => { const a = (i / n) * Math.PI * 2; this.lama.pl.set(id, { x: n > 1 ? Math.cos(a) * R0 * 0.55 : 0, z: n > 1 ? Math.sin(a) * R0 * 0.55 : 0, vx: 0, vz: 0, ax: 0, az: 0, dash: false, cd: 0, alive: true }); });
+    if (this.mgLoop) clearInterval(this.mgLoop);
+    this.mgLoop = setInterval(() => { try { this.lamaTick(); } catch (e) { console.log('erro lama', String(e && e.stack || e)); } }, 50);
+  }
+  lamaInput(id, d) {
+    const q = this.lama && this.lama.pl.get(id); if (!q || !q.alive) return;
+    let ax = Number(d.ax) || 0, az = Number(d.az) || 0; const L = Math.hypot(ax, az); if (L > 1) { ax /= L; az /= L; }
+    q.ax = ax; q.az = az; if (d.dash) q.dash = true;
+  }
+  lamaTick() {
+    const L = this.lama, srv = this.mg && this.mg.srv; if (!L || !srv || this.phase !== 'mg_play') return;
+    const now = Date.now(), dt = 0.05;
+    if (now >= this.mg.startAt) {
+      const t = (now - this.mg.startAt) / 1000;
+      L.R = Math.max(2.6, 9 - t * 0.16);
+      const ps = [...L.pl.entries()].filter(([, q]) => q.alive);
+      for (const [id, q] of ps) {
+        const pl = this.players.get(id); if (pl && !pl.conn) { q.ax = 0; q.az = 0; q.dash = false; }
+        q.vx += q.ax * 15 * dt; q.vz += q.az * 15 * dt;
+        q.cd = Math.max(0, q.cd - dt);
+        if (q.dash && q.cd <= 0) { let dx = q.ax, dz = q.az; let m = Math.hypot(dx, dz); if (m < 0.1) { dx = q.vx; dz = q.vz; m = Math.hypot(dx, dz); } if (m > 0.01) { q.vx += (dx / m) * 9; q.vz += (dz / m) * 9; } q.cd = 1.4; }
+        q.dash = false;
+        const damp = Math.exp(-0.9 * dt); q.vx *= damp; q.vz *= damp;
+        const sp = Math.hypot(q.vx, q.vz), cap = q.cd > 1.1 ? 13 : 7.5; if (sp > cap) { q.vx *= cap / sp; q.vz *= cap / sp; }
+        q.x += q.vx * dt; q.z += q.vz * dt;
+      }
+      for (let i = 0; i < ps.length; i++) for (let k = i + 1; k < ps.length; k++) { // trombadas (bem elásticas, é lama)
+        const a = ps[i][1], b = ps[k][1]; let dx = b.x - a.x, dz = b.z - a.z; const d = Math.hypot(dx, dz) || 0.001, min = 1.5;
+        if (d >= min) continue; dx /= d; dz /= d;
+        const push = (min - d) / 2; a.x -= dx * push; a.z -= dz * push; b.x += dx * push; b.z += dz * push;
+        const rel = (a.vx - b.vx) * dx + (a.vz - b.vz) * dz;
+        if (rel > 0) { const j = rel * 1.15; a.vx -= j * dx; a.vz -= j * dz; b.vx += j * dx; b.vz += j * dz; }
+      }
+      for (const [id, q] of ps) if (Math.hypot(q.x, q.z) > L.R + 0.35) {
+        q.alive = false; srv.alive = srv.alive.filter((x) => x !== id); srv.out.push(id);
+        const pl = this.players.get(id); this.toast(`🫠 ${pl ? pl.nick : '?'} escorregou pra fora!`);
+        this.push();
+      }
+      const n = L.pl.size;
+      if (n > 1 && srv.alive.length <= 1 && !this.mgTimer) { this.mgLater(1500, () => this.finishMinigame()); }
+    }
+    this.broadcast({ t: 'mg_snap', R: +L.R.toFixed(2), p: [...L.pl.entries()].map(([id, q]) => [id, +q.x.toFixed(2), +q.z.toFixed(2), q.alive ? 1 : 0]) });
   }
   endGame() {
     this.phase = 'final'; this.deadline = 0; this.mg = null; this.round = this.rounds;

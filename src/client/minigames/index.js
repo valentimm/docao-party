@@ -9,13 +9,16 @@ import * as chuva from './chuva.js';
 import * as ronco from './ronco.js';
 import * as rabicho from './rabicho.js';
 import * as barro from './barro.js';
+import * as lama from './lama.js';
+import * as boliche from './boliche.js';
+import * as kart from './kart.js';
 
-export const GAMES = { bacon, chuva, ronco, rabicho, barro };
+export const GAMES = { bacon, chuva, ronco, rabicho, barro, lama, boliche, kart };
 
 export function runMinigame({ id, seed, startAt, endAt, me, players, serverNow, send, onFinish, canvas, getSrv, act }) {
   const mod = GAMES[id]; if (!mod) return null;
   const g = canvas.getContext('2d');
-  const input = { left: false, right: false, up: false, space: false, px: null, py: null, down: false, mash: 0, taps: [], get hold() { return this.down || this.right || this.up || this.space; } };
+  const input = { left: false, right: false, up: false, back: false, space: false, px: null, py: null, down: false, mash: 0, taps: [], get hold() { return this.down || this.right || this.up || this.space; } };
   let finished = false, raf = 0, last = performance.now(), lastSend = 0, W = 0, H = 0, dpr = 1;
   const others = new Map();
   const ctx = {
@@ -36,6 +39,7 @@ export function runMinigame({ id, seed, startAt, endAt, me, players, serverNow, 
     const k = e.key.toLowerCase();
     if (k === 'arrowleft' || k === 'a') input.left = v; else if (k === 'arrowright' || k === 'd') input.right = v;
     else if (k === 'arrowup' || k === 'w') input.up = v;
+    else if (k === 'arrowdown' || k === 's') input.back = v;
     else if (k === ' ') { input.space = v; if (v && !e.repeat) { input.mash++; input.taps.push({ key: true, at: performance.now() / 1000 }); } } else return;
     e.preventDefault();
   };
